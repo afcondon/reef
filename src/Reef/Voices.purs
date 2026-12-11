@@ -33,6 +33,8 @@ module Reef.Voices
   , decayVoltsFor
   , check
   , saich
+  , geodePlaits
+  , geodeRings
   , rings
   , qd
   , rample
@@ -53,6 +55,7 @@ import Prelude
 import Data.Array (catMaybes, filter, index, length, mapWithIndex, range, sortBy, updateAt)
 import Data.Foldable (foldl)
 import Data.Maybe (Maybe(..), fromMaybe, isNothing, maybe)
+import Reef.Marbles (Seed, nextInt)
 import Reef.Numeric (ln)
 
 -- | How a module can stop a voice sounding.
@@ -153,6 +156,11 @@ data Assign
   -- ^ The next voice after the last one used, wrapping. Spreads work across
   -- oscillators so a repeated note does not retrigger the same envelope, which
   -- matters on analogue voices with a long release.
+  | Random
+  -- ^ Any idle voice, chosen at random: Yarns' random mode. On voices that are
+  -- not quite identical (detuned, or a different patch per voice) it makes a
+  -- repeated phrase vary. Seeded (`Voices.seed`, `Reef.Marbles`), so the
+  -- browser and the BEAM given the same seed choose the same voices.
 
 derive instance eqAssign :: Eq Assign
 
@@ -276,6 +284,25 @@ check inst = case inst.silencing of
     | otherwise -> Nothing
   PerVoiceGate -> Nothing
 
+-- | A Geode synth on a PLAITS firmware, in software (Triggerfish.Geode): each
+-- | voice is its own module instance with LEVEL patched as its gate, so any
+-- | voice can be silenced and holes are free. The pool's size and policies are
+-- | the player's, as on a Yarns.
+geodePlaits :: Int -> Assign -> Overflow -> Instrument
+geodePlaits voices assign overflow =
+  { voices, silencing: PerVoiceGate, assign, overflow, release: LeaveHole, order: Arrival }
+
+-- | A Geode synth on a RINGS firmware, in software: each voice its own module
+-- | instance, struck and left to ring out by its own damping (a Rings has no
+-- | LEVEL), so a struck voice, with nothing to settle: the pitch and the strum
+-- | land in the same block.
+geodeRings :: Int -> Assign -> Overflow -> Instrument
+geodeRings voices assign overflow =
+  { voices
+  , silencing: PerVoiceStrike { settleMs: 0.0, triggerMs: 0.0, decay: Nothing }
+  , assign, overflow, release: LeaveHole, order: Arrival
+  }
+
 -- | The Instruo Saïch as measured on 2026-08-11: four oscillators, one output,
 -- | voices arriving 1→4 as the mix CV rises (ES-9 jack 5).
 saich :: Instrument
@@ -384,11 +411,14 @@ type Voices =
   -- self-allocating instrument spreads a chord, so the third note of one is
   -- scheduled ahead of the moment it arrived. Unused by every other capability,
   -- which places notes the instant they come.
+  , seed :: Seed
+  -- ^ The `Random` assignment's generator state (`Reef.Marbles`). Untouched by
+  -- every other policy.
   }
 
 empty :: Instrument -> Voices
 empty inst =
-  { inst, slots: map (const Nothing) (range 1 inst.voices), nextRR: 0, lastAt: 0.0 }
+  { inst, slots: map (const Nothing) (range 1 inst.voices), nextRR: 0, lastAt: 0.0, seed: 1.0 }
 
 sounding :: Voices -> Int
 sounding v = length (filter (maybe false (const true)) v.slots)
@@ -459,7 +489,7 @@ noteOn now pitch durMs v = case v.inst.silencing of
 strike
   :: { settleMs :: Number, triggerMs :: Number, decay :: Maybe DecayMap }
   -> Number -> Int -> Number -> Voices -> { voices :: Voices, emits :: Array Emit }
-strike ps now pitch durMs v = case pickVoice now pitch v of
+strike ps now pitch durMs v0 = case pick.voice of
   Nothing -> { voices: v, emits: [] }
   Just i ->
     let
@@ -473,6 +503,9 @@ strike ps now pitch durMs v = case pickVoice now pitch v of
                , { atMs: now + ps.settleMs, action: Trigger i ps.triggerMs }
                ]
       }
+  where
+  pick = pickVoice now pitch v0
+  v = v0 { seed = pick.seed }
 
 -- | Hand a note to an instrument that allocates for itself: set the pitch, wait
 -- | for it to settle, fire the trigger.
@@ -500,8 +533,8 @@ strum sa now pitch v =
     }
 
 allocate :: Number -> Int -> Number -> Voices -> { voices :: Voices, emits :: Array Emit }
-allocate now pitch durMs v =
-  case pickVoice now pitch v of
+allocate now pitch durMs v0 =
+  case pick.voice of
     Nothing -> { voices: v, emits: [] }
     Just i ->
       let
@@ -518,6 +551,9 @@ allocate now pitch durMs v =
         -- a new bass note shifts everything above it up a voice.
         , emits: pitchDiffs now v.slots seated <> audible v.inst now i n
         }
+  where
+  pick = pickVoice now pitch v0
+  v = v0 { seed = pick.seed }
 
 -- | The emissions that make voice `i` heard, given how this module silences.
 audible :: Instrument -> Number -> Int -> Int -> Array Emit
@@ -534,22 +570,31 @@ audible inst now i n = case inst.silencing of
 
 -- | Choose the voice for an arriving note: `Assign` while one is free, then
 -- | `Overflow`.
-pickVoice :: Number -> Int -> Voices -> Maybe Int
+pickVoice :: Number -> Int -> Voices -> { voice :: Maybe Int, seed :: Seed }
 pickVoice _ pitch v =
   case freeBy v.inst.assign v of
-    Just i -> Just i
-    Nothing -> case v.inst.overflow of
+    { voice: Just i, seed } -> { voice: Just i, seed }
+    { voice: Nothing, seed } -> { voice: _, seed } case v.inst.overflow of
       Drop -> Nothing
       StealOldest -> minBy _.onAt (occupied v)
       StealNearest -> minBy (\s -> abs' (s.pitch - pitch)) (occupied v)
   where
   abs' n = if n < 0 then -n else n
 
-freeBy :: Assign -> Voices -> Maybe Int
+freeBy :: Assign -> Voices -> { voice :: Maybe Int, seed :: Seed }
 freeBy a v = case a of
-  LowestFree -> firstFree 0
-  RoundRobin -> firstFreeFrom v.nextRR 0
+  LowestFree -> { voice: firstFree 0, seed: v.seed }
+  RoundRobin -> { voice: firstFreeFrom v.nextRR 0, seed: v.seed }
+  -- A draw only when there is a choice, so a full or one-free pool does not
+  -- advance the generator: the sequence depends on the choices, not the notes.
+  Random -> case free of
+    [] -> { voice: Nothing, seed: v.seed }
+    [ only ] -> { voice: Just only, seed: v.seed }
+    _ ->
+      let d = nextInt (length free) v.seed
+      in { voice: index free d.n, seed: d.seed }
   where
+  free = filter isFree (range 0 (v.inst.voices - 1))
   isFree i = maybe true isNothing (index v.slots i)
   firstFree i
     | i >= v.inst.voices = Nothing

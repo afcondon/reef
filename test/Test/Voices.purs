@@ -8,10 +8,11 @@ module Test.Voices (voicesTests) where
 
 import Prelude
 
-import Data.Array (catMaybes, filter, mapWithIndex)
+import Data.Array (catMaybes, filter, length, mapWithIndex, nub, range, sort)
+import Data.Int (toNumber)
 import Data.Foldable (foldl)
 import Effect (Effect)
-import Reef.Voices (Action(..), allOff, Assign(..), Order(..), Overflow(..), Release(..), Silencing(..), Voices, check, decayVoltsFor, empty, expireAt, noteOn, qd, rings, saich, sounding)
+import Reef.Voices (Action(..), allOff, Assign(..), Order(..), Overflow(..), Release(..), Silencing(..), Voices, check, decayVoltsFor, empty, expireAt, geodePlaits, geodeRings, noteOn, qd, rings, saich, sounding)
 import Data.Maybe (Maybe(..), isJust, isNothing)
 import Test.Assert (assertEqual', assertTrue')
 
@@ -333,6 +334,42 @@ voicesTests = do
     (isJust (check qd { order = ByPitch, assign = LowestFree }))
   assertEqual' "as configured, QD is coherent"
     { actual: check qd, expected: Nothing }
+
+  -- Geode synths (Triggerfish.Geode): Yarns-style pools in software.
+  let
+    gp = geodePlaits 4 RoundRobin StealOldest
+    -- the voice a note went to: the one its Gate opened
+    gated r = catMaybes (map (case _ of
+      Gate i true -> Just i
+      _ -> Nothing) (map _.action r.emits))
+    play inst ns = foldl (\acc n ->
+      let r = noteOn n.on n.p n.d acc.v
+      in { v: r.voices, voices: acc.voices <> gated r }) { v: empty inst, voices: [] } ns
+  assertEqual' "a Geode Plaits pool is coherent with every assign/overflow pair"
+    { actual: map check [ gp, geodePlaits 4 LowestFree Drop, geodePlaits 4 Random StealNearest, geodeRings 4 Random StealOldest ]
+    , expected: [ Nothing, Nothing, Nothing, Nothing ] }
+  assertEqual' "round-robin spreads a chord over voices 0-3"
+    { actual: (play gp [ { on: 0.0, p: 60, d: 900.0 }, { on: 0.0, p: 64, d: 900.0 }, { on: 0.0, p: 67, d: 900.0 }, { on: 0.0, p: 71, d: 900.0 } ]).voices
+    , expected: [ 0, 1, 2, 3 ] }
+  assertEqual' "a fifth overlapping note steals the oldest (voice 0, struck first)"
+    { actual: (play gp [ { on: 0.0, p: 60, d: 900.0 }, { on: 10.0, p: 64, d: 900.0 }, { on: 20.0, p: 67, d: 900.0 }, { on: 30.0, p: 71, d: 900.0 }, { on: 40.0, p: 74, d: 900.0 } ]).voices
+    , expected: [ 0, 1, 2, 3, 0 ] }
+  let
+    gr = geodePlaits 4 Random StealOldest
+    eight = map (\k -> { on: toNumber k * 1000.0, p: 60, d: 100.0 }) (range 0 7)
+    -- notes that each end before the next: every voice is free every time
+    spaced v = foldl (\acc n ->
+      let r = noteOn n.on n.p n.d (expireAt n.on acc.v).voices
+      in { v: r.voices, voices: acc.voices <> gated r }) { v, voices: [] } eight
+    a = (spaced (empty gr)).voices
+    b = (spaced (empty gr)).voices
+    c = (spaced ((empty gr) { seed = 7.0 })).voices
+  assertEqual' "random is repeatable: the same seed chooses the same voices" { actual: a, expected: b }
+  assertTrue' "random actually varies the voice when all are free" (length (nub a) > 1)
+  assertTrue' "a different seed chooses differently" (a /= c)
+  assertEqual' "random never takes a held voice while one is free"
+    { actual: (play gr [ { on: 0.0, p: 60, d: 900.0 }, { on: 0.0, p: 64, d: 900.0 }, { on: 0.0, p: 67, d: 900.0 }, { on: 0.0, p: 71, d: 900.0 } ]).voices # sort
+    , expected: [ 0, 1, 2, 3 ] }
 
   where
   dm = { minMs: 40.0, maxMs: 2000.0, minV: 0.0, maxV: 5.0 }
