@@ -32,6 +32,7 @@ import Test.Assert (assert', assertEqual')
 import Test.Calibration (calibrationTests)
 import Test.Cards (cardsTests)
 import Test.Rample (rampleTests)
+import Test.Envelope (envelopeTests)
 import Test.Voices (voicesTests)
 
 main :: Effect Unit
@@ -39,6 +40,7 @@ main = do
   voicesTests
   cardsTests
   rampleTests
+  envelopeTests
   calibrationTests
   -- Balistes rhythm length: extend repeats the bar, resize pads with silence,
   -- both truncate, and the length stays within 1..maxSteps.
