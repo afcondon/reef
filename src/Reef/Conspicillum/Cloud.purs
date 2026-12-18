@@ -676,8 +676,7 @@ type Emit =
 -- | hypothetical: this function did exactly that, `conspicillumCloudRun`
 -- | diverged on every line while the C2 selector golden stayed byte-identical,
 -- | and the two goldens together said "same selector, different seed" precisely
--- | enough to find it. `Reef.Balistes.Engine.randByte` is the idiom — chain the
--- | state, use `and 0xFF`.
+-- | enough to find it. The idiom is to chain the state and use `and 0xFF`.
 -- |
 -- | So three chained steps give three sign-agnostic bytes, assembled into 24
 -- | bits. That is ~16.7M distinct cycle seeds, which at one cycle a couple of

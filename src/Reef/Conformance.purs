@@ -30,9 +30,6 @@ module Reef.Conformance
   , betaProbe
   , inputRun, inputSteps
   , simRun, simSteps
-  , balistesRun, balistesSteps
-  , balistesSimRun, balistesSimSteps
-  , balistesInputRun, balistesInputSteps
   , fixedRun, fixedRunSteps
   , rhythmTextRun
   , fillRun
@@ -89,10 +86,7 @@ import Data.Foldable (foldl, intercalate)
 import Data.Int (round, toNumber)
 import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
 import Data.Tuple (Tuple(..))
-import Reef.Balistes.Engine (Trigger, evaluateStep, freshPerturbations) as Bal
-import Reef.Balistes.Sim (BalSim, defaultBalSim, stepBal, renderStep) as BSim
-import Reef.Balistes.Protocol (decodeBalSim, encodeBalSim, decodeBTagged, encodeBTagged, decodeFixed, encodeFixed) as BSim
-import Reef.Balistes.Input (BInput(..), BTagged, applyBInput) as RBI
+import Reef.Balistes.Protocol (decodeFixed, encodeFixed) as BProto
 import Reef.Balistes.Fixed (FixedPattern, emptyCell, renderFixed, renderFixedFill) as RFix
 import Reef.Balistes.Lepidoptera (parsePattern, printPattern, rhythmSlug) as BL
 import Reef.Balistes.Pattern (toWire) as BP
@@ -915,163 +909,10 @@ betaProbe = intercalate "\n" (mapWithIndex probeLine settings)
           let r = rollValue cfg cands seed
           in go (k - 1) r.seed (snoc acc r.value)
 
--- ── 4. the Balistes engine determinism net (Phase 0 of the Balistes lockstep) ─
-
--- | How many 16th-note steps the Balistes run threads.
-balistesSteps :: Int
-balistesSteps = 256
-
--- | The Balistes cross-runtime net. `Reef.Balistes.Engine` is the newly-shared
--- | Grids core, replacing the two hand-ports (`Triggerfish.Balistes.Engine` +
--- | `balistes_engine.erl`) that could silently disagree on the perturbation RNG.
--- | This run drives all three of the engine's cross-runtime hazards at once:
--- |   • `readDrumMap` bilinear interpolation — X sweeps 0..255 and Y at a coprime
--- |     rate, so every one of the 5×5 drum-map nodes and its fractional weights is
--- |     hit (exercises `Reef.Balistes.Tables` + `u8Mix`);
--- |   • `freshPerturbations` — resampled at each 32-step pattern start, threading a
--- |     single RNG seed through `Reef.Bits.xorshift32` (the FFI 32-bit primitive
--- |     that is the whole reason this consolidation was needed);
--- |   • `evaluateStep` — the density threshold + accent rule.
--- | Every emitted value is a small Int (perturbation bytes 0..255, trigger indices,
--- | accent flags), so it formats identically on both runtimes; any divergence in
--- | interpolation, RNG, or the trigger rule surfaces at the offending step. Must be
--- | byte-identical node ↔ BEAM — that identity is what will let `balistes_voice`
--- | run onto `reef_balistes_engine@ps` and co-simulate the frontend.
-balistesRun :: String
-balistesRun =
-  let
-    final = foldl advance { rng: 1, perts: [ 0, 0, 0 ], out: [] } (range 0 (balistesSteps - 1))
-  in
-    intercalate "\n" final.out
-  where
-  advance acc i =
-    let
-      x = (i * 5) `mod` 256
-      y = (i * 3) `mod` 256
-      step = i `mod` 32
-      randomness = (i * 7) `mod` 256
-      densities = [ 128, 96 + (i `mod` 64), 160 ]
-      resample = step == 0
-      fp = Bal.freshPerturbations randomness acc.rng
-      perts = if resample then fp.perts else acc.perts
-      rng' = if resample then fp.rng else acc.rng
-      fired = Bal.evaluateStep step x y densities perts
-    in
-      { rng: rng', perts, out: snoc acc.out (balDig i x y perts fired) }
-
-balDig :: Int -> Int -> Int -> Array Int -> Array Bal.Trigger -> String
-balDig i x y perts fired =
-  pad4 i <> " x" <> pad3 x <> " y" <> pad3 y
-    <> " p" <> intercalate "," (map show perts)
-    <> " | " <> (if null fired then "-" else intercalate " " (map glyph fired))
-  where
-  glyph t = show t.inst <> (if t.accent then "!" else "")
-
--- ── 5. the Balistes handoff + shared-render net (P1 of the Balistes lockstep) ─
-
--- | How many steps the Balistes handoff run threads.
-balistesSimSteps :: Int
-balistesSimSteps = 128
-
--- | A non-default handoff state that exercises every render decision: high
--- | densities (lots of hits), high randomness (perturbations active), a raised
--- | OPEN dial (HH hats convert to open), a Dilla push (per-lane ms offsets) and
--- | custom notes. This is the state a frontend would push on Push-to-rig.
-balSimSeed :: BSim.BalSim
-balSimSeed = BSim.defaultBalSim
-  { x = 200, y = 60, densBd = 210, densSd = 180, densHh = 200
-  , randomness = 180, open = 120, push = [ 0, 12, -8, -8 ] }
-
--- | The P1 net for Balistes. `balSimSeed` is round-tripped THROUGH the codec
--- | (encodeBalSim then decodeBalSim — both reef functions, so both compile to JS and
--- | to the BEAM's `jsx`), then over 128 steps we thread `stepBal` (the shared engine
--- | tick, incl. the perturbation RNG via Reef.Bits.xorshift32) and digest what
--- | `renderStep` (the shared open-hat / note / Dilla-push / ratchet / accent decision)
--- | emits at each played step. Byte-identical node ↔ BEAM proves the WHOLE shared
--- | Balistes path — codec + engine + render — behaves identically on both runtimes,
--- | which is exactly what lets `reef_balistes_voice` co-simulate the frontend from a
--- | pushed handoff. A decode failure screams rather than passing silently.
-balistesSimRun :: String
-balistesSimRun = case BSim.decodeBalSim (BSim.encodeBalSim balSimSeed) of
-  Left errs -> "BAL-SIM-DECODE-FAIL: " <> show errs
-  Right sim0 ->
-    intercalate "\n" (foldl advance { bal: sim0, out: [] } (range 0 (balistesSimSteps - 1))).out
-  where
-  advance acc i =
-    let
-      playedStep = acc.bal.step
-      r = BSim.stepBal acc.bal
-      evs = BSim.renderStep acc.bal playedStep r.fired
-    in
-      { bal: r.bal, out: snoc acc.out (evDig i evs) }
-
+-- | One step's rendered drum events, as `note/velocity/push/gate x ratchet`.
 evDig :: Int -> Array { note :: Int, velocity :: Int, pushMs :: Int, durMs :: Number, ratchet :: Int } -> String
 evDig i evs =
   pad4 i <> " | " <> (if null evs then "-" else intercalate "  " (map one evs))
-  where
-  one e = show e.note <> "/" <> show e.velocity <> "/" <> show e.pushMs
-    <> "/" <> show (round e.durMs) <> "x" <> show e.ratchet
-
--- ── 6. the Balistes input-protocol net (live knob/gesture lockstep) ───────────
-
--- | How many steps the Balistes input run threads.
-balistesInputSteps :: Int
-balistesInputSteps = 200
-
--- | A scripted tick-tagged Balistes session covering every `BInput` family — the
--- | X/Y pad, all four knob kinds (density/randomness/open/push), a per-lane note, a
--- | ratchet edit, and the two RNG-touching gestures (BReseed at a 32-step pattern
--- | boundary, BReset). These are the gestures a frontend broadcasts; both runtimes
--- | replay them in lockstep.
-balistesInputScript :: Array RBI.BTagged
-balistesInputScript =
-  [ { tick: 5, input: RBI.BSetX 200 }
-  , { tick: 5, input: RBI.BSetY 60 }
-  , { tick: 12, input: RBI.BSetDensity 0 220 }
-  , { tick: 20, input: RBI.BSetRandomness 180 }
-  , { tick: 20, input: RBI.BSetOpen 120 }
-  , { tick: 32, input: RBI.BReseed }
-  , { tick: 40, input: RBI.BSetPush 1 12 }
-  , { tick: 64, input: RBI.BSetRatchet 2 4 3 }
-  , { tick: 90, input: RBI.BReset }
-  , { tick: 120, input: RBI.BSetDensity 2 240 }
-  , { tick: 150, input: RBI.BSetY 200 }
-  ]
-
--- | Apply one tick-tagged input THROUGH THE CODEC (encode then decode before apply),
--- | so `encodeBTagged`/`decodeBTagged` (both reef functions, JS + BEAM) are on the
--- | critical path — the cross-runtime diff proves the codec is byte-faithful and a
--- | broken codec can't pass silently.
-applyBEncoded :: BSim.BalSim -> RBI.BTagged -> BSim.BalSim
-applyBEncoded st t = case BSim.decodeBTagged (BSim.encodeBTagged t) of
-  Right dt -> RBI.applyBInput dt.input st
-  Left _ -> st
-
--- | The Balistes live-input net. At each step: apply any scheduled inputs (codec
--- | round-tripped), then stepBal, then digest state + renderStep output. Byte-
--- | identical node ↔ BEAM proves the input protocol AND its codec behave identically
--- | on both runtimes — what lets the frontend broadcast tick-tagged knob edits and
--- | have the rig apply them to the same model step.
-balistesInputRun :: String
-balistesInputRun =
-  intercalate "\n"
-    (foldl advance { bal: BSim.defaultBalSim, out: [] } (range 0 (balistesInputSteps - 1))).out
-  where
-  advance acc i =
-    let
-      due = filter (\t -> t.tick == i) balistesInputScript
-      bal1 = foldl applyBEncoded acc.bal due
-      playedStep = bal1.step
-      r = BSim.stepBal bal1
-      evs = BSim.renderStep bal1 playedStep r.fired
-    in
-      { bal: r.bal, out: snoc acc.out (balInputDig i bal1 evs) }
-
-balInputDig :: Int -> BSim.BalSim -> Array { note :: Int, velocity :: Int, pushMs :: Int, durMs :: Number, ratchet :: Int } -> String
-balInputDig i b evs =
-  pad4 i <> " x" <> pad3 b.x <> " y" <> pad3 b.y
-    <> " r" <> pad3 b.randomness <> " o" <> pad3 b.open
-    <> " | " <> (if null evs then "-" else intercalate "  " (map one evs))
   where
   one e = show e.note <> "/" <> show e.velocity <> "/" <> show e.pushMs
     <> "/" <> show (round e.durMs) <> "x" <> show e.ratchet
@@ -1114,7 +955,7 @@ fixedTestPattern =
 -- | codec behave identically — so `reef_balistes_voice` can play a pushed fixed
 -- | rhythm in lockstep. A decode failure screams rather than passing silently.
 fixedRun :: String
-fixedRun = case BSim.decodeFixed (BSim.encodeFixed fixedTestPattern) of
+fixedRun = case BProto.decodeFixed (BProto.encodeFixed fixedTestPattern) of
   Left errs -> "FIXED-DECODE-FAIL: " <> show errs
   Right p -> intercalate "\n" (map (\i -> evDig i (RFix.renderFixed p i)) (range 0 (fixedRunSteps - 1)))
 
@@ -1147,7 +988,7 @@ rhythmTextRun = intercalate "\n" (slugs <> rhythm)
 fillRun :: String
 fillRun = case BL.parsePattern source of
   Nothing -> "FILL-PARSE-FAIL"
-  Just p -> case BSim.decodeFixed (BSim.encodeFixed (BP.toWire p)) of
+  Just p -> case BProto.decodeFixed (BProto.encodeFixed (BP.toWire p)) of
     Left errs -> "FILL-DECODE-FAIL: " <> show errs
     Right w -> intercalate "\n"
       ( [ BL.printPattern p ]

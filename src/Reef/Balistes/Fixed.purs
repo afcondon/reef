@@ -1,8 +1,7 @@
--- | `Reef.Balistes.Fixed` — the shared eval for Balistes' FIXED-RHYTHM patterns (the
--- | hand-written `lane × step` loops, as opposed to the generative Grids engine). The
--- | fixed-rhythm analogue of `Reef.Balistes.Sim`: one `renderFixed` decision compiled
--- | to both the Triggerfish frontend and the BEAM voice, so a pushed fixed rhythm
--- | plays byte-identically on the rig.
+-- | `Reef.Balistes.Fixed` — the shared eval for Balistes' patterns (the
+-- | hand-written `lane × step` loops): one `renderFixed` decision compiled to both
+-- | the Triggerfish frontend and the BEAM voice, so a pushed rhythm plays
+-- | byte-identically on the rig.
 -- |
 -- | A fixed pattern is a pure function of the ABSOLUTE step: `fixedStep = absStep mod
 -- | steps` picks the column, `loop = absStep / steps` drives trig conditions, and a
@@ -13,7 +12,8 @@
 -- | so a `Cell` is a flat record simple-json can carry — the frontend's rich
 -- | `Triggerfish.Balistes.Pattern` projects onto this for the wire + the shared eval.
 module Reef.Balistes.Fixed
-  ( Cell
+  ( BEvent
+  , Cell
   , FixedPattern
   , kitSize
   , emptyCell
@@ -32,7 +32,18 @@ import Prelude
 import Data.Array (any, filter, mapMaybe, range, (!!))
 import Data.Maybe (Maybe(..), fromMaybe)
 import Reef.Balistes.Kit as Kit
-import Reef.Balistes.Sim (BEvent)
+
+-- | One resolved hit: the concrete MIDI event a cell becomes, before the runtime
+-- | schedules it (the frontend via Web MIDI, the BEAM via scheduleNoteAt).
+-- | `pushMs` is a signed timing offset (0 for every hit `renderFixed` makes);
+-- | `ratchet` is the subdivision count.
+type BEvent =
+  { note :: Int
+  , velocity :: Int
+  , pushMs :: Int
+  , durMs :: Number
+  , ratchet :: Int
+  }
 
 -- | The shared 16-lane kit coordinate system (BD…SH); used only to bound lane
 -- | iteration here (names/notes live frontend-side in Triggerfish.Balistes.Pattern).

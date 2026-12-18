@@ -1,5 +1,5 @@
 -- | **The drum kit's lanes**, shared by everything that plays drums: Balistes'
--- | engines (Grids, Rhythm), the routing table (`Reef.Routing`, whose `notes`
+-- | rhythms, the routing table (`Reef.Routing`, whose `notes`
 -- | are these lanes' notes), and a Tidal line on the rig (`drums $ s "bd sn"`),
 -- | which names a lane per event.
 -- |
@@ -85,7 +85,7 @@ laneOfName raw = case findIndex (\k -> toLower k.name == name) canonKit of
 
 -- | **Mutes** (AC, 2026-10-14): which lanes are silenced, one bit a lane,
 -- | lane 0 the lowest. Performance state, not a rhythm's: one mask covers
--- | Grids and RYTM, so muting BD silences the kick whichever is playing. The
+-- | every rhythm, so muting BD silences the kick whichever is playing. The
 -- | page and the rig both drop a muted lane's hits through `audible`.
 muted :: Int -> Int -> Boolean
 muted mask lane = and mask (shl 1 lane) /= 0

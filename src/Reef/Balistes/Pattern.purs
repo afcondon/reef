@@ -2,11 +2,8 @@
 -- | the rig reads it off the stage (moved from Triggerfish.Balistes.Pattern
 -- | 2026-10-13, with its text form, `Reef.Balistes.Lepidoptera`).
 -- |
--- | A Balistes panel plays a *Pattern*. Grids (the X/Y morph engine in
--- | `Model`) is one — special, generative, mutatable. The other kind is a
--- | **fixed rhythm**: a literal `lane × step` velocity grid, the kind you get
--- | from transcribing a starter beat (the ~30 from *The Secrets of Dance Music
--- | Production*). It doesn't morph; it's a labelled loop you recall instantly
+-- | A Balistes panel plays a *Pattern*: a **fixed rhythm**, a literal
+-- | `lane × step` velocity grid. It's a labelled loop you recall instantly
 -- | and tweak.
 -- |
 -- | Every fixed rhythm is laid against ONE canonical 16-lane kit (`canonKit`),

@@ -15,7 +15,9 @@ wherever it is played.
   wire protocol:
   - `Reef.Odonus`: a grid sequencer, René/Cartesian style, with Fugue-Machine
     multi-playheads.
-  - `Reef.Balistes` and `Reef.Vetula`.
+  - `Reef.Balistes`: a multilane drum machine, fixed `lane × step` rhythms on
+    one 16-lane kit, with their text form (`Reef.Balistes.Lepidoptera`).
+  - `Reef.Vetula`.
   - `Reef.Conspicillum.*`: a grain machine whose scenes are written as one
     `#`-separated line, as Tidal writes a pattern. It replaced the retired
     Stellatus. Its parameter catalogue is generated into

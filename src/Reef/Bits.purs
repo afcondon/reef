@@ -11,9 +11,9 @@
 -- |     (`band 16#FFFFFFFF`), so `bxor` / `bsr` / masked `bsl` reproduce the JS
 -- |     low-32-bit result bit-for-bit.
 -- |
--- | This makes the Balistes perturbation RNG (the one transcendental-free source of
--- | cross-runtime divergence risk in `Reef.Balistes.Engine`) byte-identical on both
--- | runtimes — proven, not assumed, by `Reef.Conformance.balistesRun`.
+-- | This makes the RNGs built on it (Conspicillum's cloud seed, Selene's random
+-- | sources) byte-identical on both runtimes — proven, not assumed, by
+-- | `Reef.Conformance.conspicillumCloudRun` and `seleneRun`.
 module Reef.Bits (xorshift32) where
 
 -- | One xorshift32 step: `s ^= s << 13; s ^= s >>> 17; s ^= s << 5`. Returns the
