@@ -27,6 +27,7 @@ package:
       - console
       - assert
 workspace:
-  extraPackages: {}
+  extraPackages:
+    harmonia: "0.3.1"
   packageSet:
     registry: 87.4.0
