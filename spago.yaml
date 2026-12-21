@@ -27,9 +27,6 @@ package:
       - console
       - assert
 workspace:
-  extraPackages:
-    harmonia: "0.3.0"
-    # For stored/ only: the shape of a kept calibration table.
-    hawser: "0.1.1"
+  extraPackages: {}
   packageSet:
-    registry: 77.13.1
+    registry: 87.4.0
